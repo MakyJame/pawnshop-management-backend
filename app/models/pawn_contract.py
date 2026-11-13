@@ -53,6 +53,11 @@ class PawnContract(Base):
         nullable=False,
     )
 
+    start_date_new: Mapped[date] = mapped_column(
+        Date,
+        nullable=False,
+    )
+
     due_date: Mapped[date] = mapped_column(
         Date,
         nullable=False,
