@@ -150,7 +150,7 @@ def test_create_pawn_contract_success(
     assert data["due_date"] == "2026-09-03"
     assert data["customer_id"] == customer_id
     assert data["status"] == "active"
-
+    assert data["start_date_new"] == "2026-08-03"
     assert data["contract_code"] == (
         f"TL-20260803-{license_plate}"
     )
@@ -183,6 +183,7 @@ def test_create_contract_with_assets_success(
     data = response.json()
 
     assert data["start_date"] == "2026-08-06"
+    assert data["start_date_new"] == "2026-08-06"
     assert data["due_date"] == "2026-09-06"
 
     assert data["customer_id"] == customer_id
@@ -926,6 +927,7 @@ def test_create_contract_with_new_customer_and_assets(
 
     assert data["customer_id"] is not None
     assert data["start_date"] == "2026-10-21"
+    assert data["start_date_new"] == "2026-10-21"
     assert data["due_date"] == "2026-11-21"
     assert len(data["assets"]) == 1
     assert data["assets"][0]["license_plate"] == license_plate
@@ -1032,6 +1034,8 @@ def test_create_contract_with_existing_customer_id(
     assert customers_after == customers_before
 
     data = response.json()
+
+    assert data["start_date_new"] == "2026-10-21"
 
     assert data["customer_id"] == existing_customer_id
     assert len(data["assets"]) == 1

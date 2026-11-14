@@ -73,6 +73,7 @@ def create_contract(
         **contract_fields,
         monthly_interest_amount=monthly_interest_amount,
         due_date=due_date,
+        start_date_new=contract_data.start_date,
     )
 
     db.add(contract)

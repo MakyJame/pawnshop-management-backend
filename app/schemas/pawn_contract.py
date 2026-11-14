@@ -63,6 +63,7 @@ class PawnContractResponse(BaseModel):
     principal_amount: Decimal
     monthly_interest_amount: Decimal
     start_date: date
+    start_date_new: date
     due_date: date
     status: ContractStatus
 
