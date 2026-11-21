@@ -122,6 +122,7 @@ def create_liquidated_contract(
 
 def test_create_pawn_contract_success(
     client: TestClient,
+    db_session,
 ) -> None:
     customer_id = create_customer(client)
     license_plate = unique_license_plate()
@@ -154,6 +155,12 @@ def test_create_pawn_contract_success(
     assert data["contract_code"] == (
         f"TL-20260803-{license_plate}"
     )
+    contract = db_session.get(
+        PawnContract,
+        data["id"],
+    )
+    assert contract is not None
+    assert contract.start_date_new == contract.start_date
 
 def test_create_contract_with_assets_success(
     client: TestClient,
@@ -939,6 +946,15 @@ def test_create_contract_with_new_customer_and_assets(
     assert customer is not None
     assert customer.name == "New Test Customer"
     assert customer.phone == phone
+
+    contract = db_session.get(PawnContract, data["id"])
+
+    assert contract is not None
+    
+    db_session.refresh(contract)
+
+    assert contract.start_date_new == contract.start_date
+
 
 def test_create_contract_reuses_existing_customer(
     client: TestClient,
