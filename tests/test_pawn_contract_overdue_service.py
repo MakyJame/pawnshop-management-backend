@@ -24,12 +24,15 @@ def test_overdue_contract_is_marked_overdue(
     db_session.commit()
     db_session.refresh(customer)
 
+    contract_start_date=date(2026,7,1)
+
     contract = PawnContract(
         contract_code="TEST-OVERDUE-001",
         customer_id=customer.id,
         principal_amount=Decimal("11000000"),
         monthly_interest_amount=Decimal("550000"),
-        start_date=date(2026, 7, 1),
+        start_date=contract_start_date,
+        start_date_new=contract_start_date,
         due_date=date(2026, 8, 1),
         status=ContractStatus.ACTIVE,
     )

@@ -1,9 +1,10 @@
-from datetime import date
+from datetime import date,timedelta
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select,text
+from sqlalchemy.exc import IntegrityError
 
 from app.models.customer import Customer
 from app.models.pawn_asset import PawnAsset
@@ -1412,7 +1413,7 @@ def test_patch_contract_recalculates_interest_due_date_and_preserves_contract_co
         f"/pawn-contracts/{contract_id}",
         json={
             "principal_amount": 12000000,
-            "start_date": "2026-10-15",
+            "start_date_new": "2026-10-15",
         },
     )
 
@@ -1423,7 +1424,8 @@ def test_patch_contract_recalculates_interest_due_date_and_preserves_contract_co
     assert int(data["principal_amount"]) == 12000000
     assert int(data["monthly_interest_amount"]) == 600000
 
-    assert data["start_date"] == "2026-10-15"
+    assert data["start_date"] == "2026-08-22"
+    assert data["start_date_new"] == "2026-10-15"
     assert data["due_date"] == "2026-11-15"
 
     assert data["contract_code"] == original_contract_code
@@ -1439,17 +1441,30 @@ def test_patch_contract_recalculates_interest_due_date_and_preserves_contract_co
     assert int(saved_contract["principal_amount"]) == 12000000
     assert int(saved_contract["monthly_interest_amount"]) == 600000
 
-    assert saved_contract["start_date"] == "2026-10-15"
+    assert saved_contract["start_date"] == "2026-08-22"
     assert saved_contract["due_date"] == "2026-11-15"
+    assert saved_contract["start_date_new"] == "2026-10-15"
 
     assert saved_contract["contract_code"] == original_contract_code
-def test_patch_contract_rejects_contract_with_existing_payment(
+
+def test_patch_contract_allows_update_with_existing_payment(
     client: TestClient,
 ) -> None:
-    # Arrange: Create a contract
+    # Arrange
     contract_id = create_contract(client)
 
-    # Arrange: Record an interest payment
+    new_customer_id = create_customer(client)
+
+    before_response = client.get(
+        f"/pawn-contracts/{contract_id}"
+    )
+
+    assert before_response.status_code == 200
+
+    before = before_response.json()
+
+    assert new_customer_id != before["customer_id"]
+
     payment_response = client.post(
         "/payments",
         json={
@@ -1462,18 +1477,19 @@ def test_patch_contract_rejects_contract_with_existing_payment(
 
     assert payment_response.status_code == 201
 
-    # Act: Attempt to modify the contract
+    # Act
     patch_response = client.patch(
         f"/pawn-contracts/{contract_id}",
         json={
+            "customer_id": new_customer_id,
             "principal_amount": 12000000,
+            "start_date_new": "2026-10-15",
         },
     )
 
-    # Assert: Editing must be rejected
-    assert patch_response.status_code == 409, patch_response.json()
+    # Assert
+    assert patch_response.status_code == 200, patch_response.json()
 
-    # Assert: The original principal must remain unchanged
     get_response = client.get(
         f"/pawn-contracts/{contract_id}"
     )
@@ -1482,9 +1498,19 @@ def test_patch_contract_rejects_contract_with_existing_payment(
 
     saved_contract = get_response.json()
 
-    assert int(saved_contract["principal_amount"]) == 11000000
-    assert int(saved_contract["monthly_interest_amount"]) == 550000
+    assert saved_contract["customer_id"] == new_customer_id
 
+    assert int(saved_contract["principal_amount"]) == 12000000
+
+    assert int(saved_contract["monthly_interest_amount"]) == 600000
+
+    assert saved_contract["start_date"] == "2026-08-22"
+
+    assert saved_contract["start_date_new"] == "2026-10-15"
+
+    assert saved_contract["due_date"] == "2026-11-15"
+
+    assert saved_contract["contract_code"] == before["contract_code"]
 
 def test_patch_contract_rejects_nonexistent_customer(
     client: TestClient,
@@ -1599,7 +1625,7 @@ def test_patch_contract_rejects_nonpositive_principal(
     [
         "customer_id",
         "principal_amount",
-        "start_date",
+        "start_date_new",
     ],
 )
 def test_patch_contract_rejects_explicit_null(
@@ -1835,3 +1861,188 @@ def test_legacy_create_without_assets_is_rejected(
     )
 
     assert response.status_code == 422
+
+def test_patch_contract_rejects_start_date_new_before_start_date(
+    client: TestClient,
+) -> None:
+    # Arrange
+    contract_id = create_contract(client)
+
+    original_response = client.get(
+        f"/pawn-contracts/{contract_id}"
+    )
+
+    assert original_response.status_code == 200
+
+    original_data = original_response.json()
+
+    # Act
+    response = client.patch(
+        f"/pawn-contracts/{contract_id}",
+        json={
+            "start_date_new": "1900-01-01",
+        },
+    )
+
+    # Assert
+    assert response.status_code == 422, response.json()
+
+    assert response.json()["detail"] == (
+        "start_date_new cannot be earlier than start_date."
+    )
+
+    # Verify that the contract remains unchanged
+    updated_response = client.get(
+        f"/pawn-contracts/{contract_id}"
+    )
+
+    assert updated_response.status_code == 200
+
+    updated_data = updated_response.json()
+
+    assert updated_data["start_date"] == original_data["start_date"]
+
+    assert (
+        updated_data["start_date_new"]
+        == original_data["start_date_new"]
+    )
+
+    assert updated_data["due_date"] == original_data["due_date"]
+
+def test_patch_contract_rejects_invalid_date_without_partial_update(
+    client: TestClient,
+) -> None:
+    # Arrange
+    contract_id = create_contract(client)
+
+    before_response = client.get(
+        f"/pawn-contracts/{contract_id}"
+    )
+
+    assert before_response.status_code == 200
+
+    before = before_response.json()
+
+    # Act
+    response = client.patch(
+        f"/pawn-contracts/{contract_id}",
+        json={
+            "principal_amount": 99999999,
+            "start_date_new": "1900-01-01",
+        },
+    )
+
+    # Assert
+    assert response.status_code == 422, response.json()
+
+    after_response = client.get(
+        f"/pawn-contracts/{contract_id}"
+    )
+
+    assert after_response.status_code == 200
+
+    after = after_response.json()
+
+    for field in (
+        "principal_amount",
+        "monthly_interest_amount",
+        "start_date",
+        "start_date_new",
+        "due_date",
+        "contract_code",
+        "customer_id",
+    ):
+        assert after[field] == before[field], field
+
+def test_patch_contract_allows_valid_backward_renewal(
+    client: TestClient,
+) -> None:
+    contract_id = create_contract(client)
+
+    for new_date, expected_due_date in [
+        ("2026-11-22", "2026-12-22"),
+        ("2026-10-22", "2026-11-22"),
+        ("2026-08-22", "2026-09-22"),
+    ]:
+        response = client.patch(
+            f"/pawn-contracts/{contract_id}",
+            json={
+                "start_date_new": new_date,
+            },
+        )
+
+        assert response.status_code == 200, response.json()
+
+        data = response.json()
+
+        assert data["start_date"] == "2026-08-22"
+        assert data["start_date_new"] == new_date
+        assert data["due_date"] == expected_due_date
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "start_date",
+        "due_date",
+    ],
+)
+def test_patch_contract_rejects_immutable_date_fields(
+    client: TestClient,
+    field_name: str,
+) -> None:
+    contract_id = create_contract(client)
+
+    response = client.patch(
+        f"/pawn-contracts/{contract_id}",
+        json={
+            field_name: "2026-12-22",
+        },
+    )
+
+    assert response.status_code == 422
+
+    errors = response.json()["detail"]
+
+    assert any(
+        error["type"] == "extra_forbidden"
+        for error in errors
+    )
+
+def test_database_rejects_start_date_new_before_start_date(
+    client: TestClient,
+    db_session,
+) -> None:
+    # Arrange
+    contract_id = create_contract(client)
+
+    contract = db_session.get(PawnContract, contract_id)
+
+    assert contract is not None
+
+    invalid_date = contract.start_date - timedelta(days=1)
+
+    # Act & Assert
+    with pytest.raises(IntegrityError) as exc_info:
+        with db_session.begin_nested():
+            db_session.execute(
+                text("""
+                    UPDATE pawn_contracts
+                    SET start_date_new = :invalid_date
+                    WHERE id = :contract_id
+                """),
+                {
+                    "invalid_date": invalid_date,
+                    "contract_id": contract_id,
+                },
+            )
+
+    assert exc_info.value.orig.sqlstate == "23514"
+
+    assert (
+        exc_info.value.orig.diag.constraint_name
+        == "ck_pawn_contracts_start_date_new_gte_start_date"
+    )
+
+    db_session.refresh(contract)
+
+    assert contract.start_date_new == contract.start_date

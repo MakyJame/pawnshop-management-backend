@@ -33,7 +33,7 @@ class PawnContractUpdate(BaseModel):
         gt=0,
     )
 
-    start_date: date | None = None
+    start_date_new: date | None = None
 
     model_config = ConfigDict(extra="forbid")
 

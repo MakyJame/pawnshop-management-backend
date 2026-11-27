@@ -17,7 +17,6 @@ from app.repositories.pawn_contract_repository import get_contract_by_id_for_upd
 from app.schemas.pawn_contract import PawnContractUpdate
 from app.schemas.payment import PaymentCreate
 from app.services.pawn_contract_service import (
-    PawnContractHasPaymentsError,
     update_existing_pawn_contract,
 )
 from app.services.payment_service import create_new_payment
@@ -35,11 +34,14 @@ def committed_contract():
         session.add(customer)
         session.flush()
 
+        contract_start_date = date(2026,11,1)
+
         contract = PawnContract(
             customer_id=customer.id,
             principal_amount=Decimal("10000000"),
             monthly_interest_amount=Decimal("300000"),
-            start_date=date(2026, 11, 1),
+            start_date=contract_start_date,
+            start_date_new=contract_start_date,
             due_date=date(2026, 12, 1),
         )
 
@@ -204,14 +206,11 @@ def test_payment_blocks_concurrent_contract_patch(committed_contract):
                 principal_amount=Decimal("12000000"),
             )
 
-            try:
-                update_existing_pawn_contract(
-                    session,
-                    contract_id,
-                    patch_data,
-                )
-            except PawnContractHasPaymentsError:
-                return "PATCH_REJECTED"
+            update_existing_pawn_contract(
+                session,
+                contract_id,
+                patch_data,
+            )
 
             return "PATCH_ACCEPTED"
 
@@ -266,8 +265,7 @@ def test_payment_blocks_concurrent_contract_patch(committed_contract):
     # --------------------------------------------------
     # 5. Verify business outcome
     # --------------------------------------------------
-    assert patch_result == "PATCH_REJECTED"
-
+    assert patch_result == "PATCH_ACCEPTED"
     with TestingSessionLocal() as verify_session:
         contract = verify_session.get(
             PawnContract,
@@ -276,7 +274,7 @@ def test_payment_blocks_concurrent_contract_patch(committed_contract):
 
         assert contract is not None
 
-        assert contract.principal_amount == Decimal("10000000")
+        assert contract.principal_amount == Decimal("12000000")
 
         payment_count = verify_session.scalar(
             select(func.count(Payment.id)).where(

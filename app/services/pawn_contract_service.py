@@ -30,9 +30,6 @@ from app.repositories.pawn_contract_repository import (
 from app.repositories.pawn_asset_repository import (
     get_active_asset_by_license_plate,
 )
-from app.repositories.payment_repository import (
-    has_payments_for_contract,
-)
 from app.schemas.pawn_contract import (
     PawnContractCreate,
     PawnContractUpdate,
@@ -79,10 +76,10 @@ class LiquidationGracePeriodNotExpiredError(Exception):
 class PawnContractNotEditableError(Exception):
     pass
 
-class PawnContractHasPaymentsError(Exception):
+class CustomerInformationConflictError(Exception):
     pass
 
-class CustomerInformationConflictError(Exception):
+class PawnContractInvalidStartDateError(Exception):
     pass
 
 def get_pawn_contract(
@@ -166,10 +163,6 @@ def update_existing_pawn_contract(
         if contract.status != ContractStatus.ACTIVE:
             raise PawnContractNotEditableError
 
-        # 4. Contracts with payments cannot be edited
-        if has_payments_for_contract(db, contract.id):
-            raise PawnContractHasPaymentsError
-
         # 5. Validate customer_id if provided
         if "customer_id" in contract_data.model_fields_set:
             customer = get_customer_by_id(
@@ -188,9 +181,12 @@ def update_existing_pawn_contract(
                 contract_data.principal_amount
             )
 
-        if "start_date" in contract_data.model_fields_set:
+        if "start_date_new" in contract_data.model_fields_set:
+            if contract_data.start_date_new < contract.start_date:
+                raise PawnContractInvalidStartDateError
+
             new_due_date = calculate_due_date(
-                contract_data.start_date
+                contract_data.start_date_new
             )
 
         # 7. Update the contract
@@ -366,6 +362,7 @@ def build_pawn_contract_response(
         principal_amount=contract.principal_amount,
         monthly_interest_amount=contract.monthly_interest_amount,
         start_date=contract.start_date,
+        start_date_new=contract.start_date_new,
         due_date=contract.due_date,
         status=contract.status,
         days_overdue=days_overdue,

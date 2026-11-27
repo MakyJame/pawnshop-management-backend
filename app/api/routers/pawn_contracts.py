@@ -18,8 +18,8 @@ from app.schemas.pawn_contract import (
 )
 
 from app.services.pawn_contract_service import (
+    PawnContractInvalidStartDateError,
     PawnContractCodeAlreadyExistsError,
-    PawnContractHasPaymentsError,
     CustomerInformationConflictError,
     PawnContractNotEditableError,
     LiquidationContractNotOverdueError,
@@ -155,7 +155,7 @@ def search_pawn_contracts_endpoint(
 
     if not license_plate.strip():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="License plate must not be empty.",
         )
 
@@ -254,17 +254,17 @@ def update_pawn_contract_endpoint(
             ),
         ) from error
 
-    except PawnContractHasPaymentsError as error:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Pawn contract cannot be edited because it already has payments.",
-        ) from error
-
     except PawnContractCustomerNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Customer not found.",
     ) from error
+
+    except PawnContractInvalidStartDateError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="start_date_new cannot be earlier than start_date.",
+        ) from error
 
 @router.post(
     "/{contract_id}/liquidate",

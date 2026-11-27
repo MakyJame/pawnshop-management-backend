@@ -3,7 +3,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Date, Enum as SqlEnum, ForeignKey, Numeric, String
+from sqlalchemy import Date, Enum as SqlEnum, ForeignKey, Numeric, String, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -22,6 +22,13 @@ class ContractStatus(str, Enum):
 
 class PawnContract(Base):
     __tablename__ = "pawn_contracts"
+
+    __table_args__ = (
+        CheckConstraint(
+            "start_date_new >= start_date",
+            name="ck_pawn_contracts_start_date_new_gte_start_date",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
