@@ -1,270 +1,419 @@
 # Pawnshop Management Backend
-A production-deployed REST API for managing customers, pawn contracts, pawned assets, payments, and contract lifecycle workflows.
-Built with FastAPI, PostgreSQL, SQLAlchemy, and Alembic, with automated tests, Docker Compose, Nginx, HTTPS, and Cloudflare.
-This project is based on a real-world family pawnshop workflow and focuses on backend business rules rather than CRUD alone.
 
-# Overview
-The system centralizes pawnshop data and enforces domain rules around contracts, pledged assets, payments, overdue handling, liquidation, redemption, and renewal.
-Domain relationships
-Customer
-   │
-   └── Pawn Contract
-          ├── Pawn Assets
-          └── Payments
-A customer can have pawn contracts. A contract contains the pawned assets and its payment history.
-# Key Features
-Customers
-- Create, retrieve, and list customers
-- Prevent duplicate customer phone numbers
-- Validate customer existence before creating contracts
-Pawn Contracts
-- Create and retrieve pawn contracts
-- Generate contract codes server-side
-- Calculate due dates automatically
-- Restrict client-controlled lifecycle fields
-- Enforce contract lifecycle transitions
-Supported statuses:
-ACTIVE → OVERDUE → LIQUIDATED
-Other terminal/workflow states include REDEEMED and RENEWED.
-Pawn Assets
-- Associate pawned assets with contracts
-- Retrieve assets and list assets by contract
-- Prevent an actively pawned license plate from being pawned again
-Payments and Redemption
-- Record interest and principal payments
-- Calculate outstanding principal
-- Support partial and full principal payments
-- Prevent principal overpayment
-- Reject payments for invalid contract states
-- Provide payment summaries
-- Perform formal contract redemption
-The system intentionally distinguishes payment history, outstanding principal, and formal redemption. Reaching zero outstanding principal does not automatically mark a contract as REDEEMED; redemption is an explicit business operation.
-Renewal and Liquidation
-- Detect and refresh overdue contracts
-- Enforce a 3-day liquidation grace period
-- Renew eligible contracts
-- Carry outstanding principal into a renewed contract
-- Add additional principal during renewal
-- Copy pawned assets to the new contract
-- Link renewed contracts through the previous contract
-- Prevent invalid operations on terminal contract states
-# Architecture
-The application uses a layered backend structure:
+A backend REST API for managing customers, pawn contracts, pledged assets, and payments. The project models core pawnshop workflows and applies business rules at the service and database layers.
+
+Built with **Python 3.12, FastAPI, PostgreSQL, SQLAlchemy, Alembic, and Docker Compose**.
+
+> This repository is a backend portfolio project. The public demo is provided for API exploration; do not submit real customer information, identity numbers, phone numbers, vehicle details, or other sensitive data.
+
+## Contents
+
+- [Live Demo](#live-demo)
+- [Features](#features)
+- [Technology Stack](#technology-stack)
+- [Architecture](#architecture)
+- [Data Model](#data-model)
+- [Business Rules](#business-rules)
+- [API Overview](#api-overview)
+- [Project Structure](#project-structure)
+- [Run Locally](#run-locally)
+- [Database Migrations](#database-migrations)
+- [Run Tests](#run-tests)
+- [Deployment](#deployment)
+- [Security Notes](#security-notes)
+- [Current Scope and Future Work](#current-scope-and-future-work)
+- [License](#license)
+
+## Live Demo
+
+- **Swagger UI:** https://demo.camdotuanly.site/docs
+- **API root:** https://demo.camdotuanly.site
+
+The API root redirects to Swagger UI. The OpenAPI document describes the available endpoints and request/response schemas. Actual operations on the public demo may be restricted by the reverse proxy; use the demo for exploration and do not assume that write operations are enabled.
+
+## Features
+
+### Customers
+
+- Create, list, retrieve, update, and delete customers.
+- Validate customer input using Pydantic schemas.
+- Check for duplicate phone numbers and identity numbers in the service layer.
+
+### Pawn contracts
+
+- Create contracts together with pledged assets.
+- Support a workflow that creates a customer and pledged asset(s) with a contract.
+- Generate contract codes on the server.
+- Calculate due dates and monthly interest from the principal amount.
+- Retrieve contract details, including customer, assets, payments, and payment summary.
+- Search contracts by vehicle license plate.
+- Update eligible active contracts.
+- Refresh overdue contract statuses and support liquidation workflows.
+
+### Pawn assets
+
+- Create, retrieve, update, and list assets associated with a contract.
+- Check whether a license plate is already associated with an active pawn contract.
+
+### Payments and redemption
+
+- Record interest and principal payments.
+- Calculate total payments and outstanding principal.
+- Reject principal payments that exceed the outstanding principal.
+- Prevent direct creation of redemption-type payments through the ordinary payment endpoint.
+- Redeem an eligible contract through a dedicated redemption operation.
+
+### Operational endpoints
+
+- Application health check: `GET /health`.
+- Database connectivity check: `GET /health/db`.
+
+## Technology Stack
+
+| Area | Technology |
+|---|---|
+| Language | Python 3.12 |
+| API framework | FastAPI |
+| Database | PostgreSQL |
+| ORM | SQLAlchemy |
+| Database migrations | Alembic |
+| Validation / serialization | Pydantic |
+| Testing | pytest |
+| Containerization | Docker, Docker Compose |
+| Reverse proxy / HTTPS | Nginx, Cloudflare, Certbot (deployment environment) |
+| Server OS | Ubuntu (deployment environment) |
+
+## Architecture
+
+The application separates HTTP handling, business rules, database access, and persistence.
+
 ```text
-HTTP Request
-     │
-     ▼
-FastAPI + Pydantic
-routing / request validation
-     │
-     ▼
-Router
-HTTP concerns and error mapping
-     │
-     ▼
-Service
-business rules and workflow orchestration
-     │
-     ▼
-Repository
-database operations
-     │
-     ▼
-SQLAlchemy
-     │
-     ▼
+HTTP Client
+    |
+    v
+FastAPI Router  (app/api/routers)
+    |
+    v
+Service Layer   (app/services)
+    |  business rules, validation orchestration,
+    |  transaction handling
+    v
+Repository Layer (app/repositories)
+    |  SQLAlchemy queries and persistence
+    v
+SQLAlchemy Models
+    |
+    v
 PostgreSQL
 ```
-## Project structure
+
+- **Routers** define HTTP endpoints, parse requests, inject database sessions, and translate service errors into HTTP responses.
+- **Services** implement domain workflows and business rules.
+- **Repositories** encapsulate database queries and persistence operations.
+- **Models** map Python classes to database tables.
+- **Schemas** validate incoming data and define API response shapes.
+
+## Data Model
+
+The main business relationships are:
+
+```mermaid
+erDiagram
+    CUSTOMER ||--o{ PAWN_CONTRACT : owns
+    PAWN_CONTRACT ||--o{ PAWN_ASSET : contains
+    PAWN_CONTRACT ||--o{ PAYMENT : records
+
+    CUSTOMER {
+        int id PK
+        string name
+        string identity
+        string phone
+    }
+
+    PAWN_CONTRACT {
+        int id PK
+        string contract_code
+        int customer_id FK
+        decimal principal_amount
+        decimal monthly_interest_amount
+        date start_date
+        date start_date_new
+        date due_date
+        string status
+    }
+
+    PAWN_ASSET {
+        int id PK
+        int contract_id FK
+        string brand
+        int model_year
+        string owner_storage
+        string license_plate
+    }
+
+    PAYMENT {
+        int id PK
+        int contract_id FK
+        decimal amount
+        string payment_type
+        date payment_date
+        string note
+    }
+```
+
+The codebase also contains a `users` model with username, password hash, role, active flag, and creation timestamp. The current business-entity relationships shown above do not connect `users` to customers or pawn contracts.
+
+## Business Rules
+
+The following rules are implemented in the current schemas and service workflows:
+
+- Customer names must satisfy the configured length validation.
+- Phone numbers are validated as 10 digits beginning with `0`; identity numbers are validated as 12 digits.
+- The service checks for duplicate customer phone numbers and identity numbers when creating or updating customers.
+- Principal amounts must be positive.
+- Monthly interest is calculated by the interest-calculation service according to principal-amount tiers.
+- Contract due dates are calculated from the contract start date.
+- A contract's `start_date_new` cannot be earlier than its original `start_date`.
+- Only active contracts can be edited through the contract update workflow.
+- A license plate already used by an active pawn contract cannot be pawned again through the asset/contract creation checks.
+- Principal payments cannot exceed the remaining principal.
+- A redemption payment must be made through the dedicated redemption workflow, not the ordinary payment-creation endpoint.
+- Redemption amount must equal the outstanding principal. A contract with zero outstanding principal can be formally redeemed without creating another redemption payment.
+- Contract statuses used by the domain include `ACTIVE`, `OVERDUE`, `REDEEMED`, and `LIQUIDATED`.
+- Payment types include `INTEREST`, `PRINCIPAL`, and `REDEMPTION`.
+
+Business rules can evolve; refer to the service and schema code as the source of truth for the current implementation.
+
+## API Overview
+
+Swagger UI provides the interactive API reference:
+
+https://demo.camdotuanly.site/docs
+
+The current OpenAPI document includes these endpoint groups:
+
+| Group | Example endpoints |
+|---|---|
+| Health | `GET /health`, `GET /health/db` |
+| Customers | `POST /customers`, `GET /customers`, `GET /customers/{customer_id}`, `PATCH /customers/{customer_id}`, `DELETE /customers/{customer_id}` |
+| Pawn contracts | `GET /pawn-contracts`, `GET /pawn-contracts/{contract_id}`, `PATCH /pawn-contracts/{contract_id}`, `GET /pawn-contracts/{contract_id}/details` |
+| Contract creation | `POST /pawn-contracts/with-assets`, `POST /pawn-contracts/with-customer-and-assets` |
+| Contract search / lifecycle | `GET /pawn-contracts/search`, `POST /pawn-contracts/refresh-overdue`, `POST /pawn-contracts/{contract_id}/liquidate` |
+| Pawn assets | `POST /pawn-assets`, `GET /pawn-assets/{asset_id}`, `PATCH /pawn-assets/{asset_id}`, `GET /pawn-contracts/{contract_id}/assets` |
+| Payments | `POST /payments`, `GET /payments/{payment_id}`, `GET /pawn-contracts/{contract_id}/payments`, `GET /pawn-contracts/{contract_id}/payment-summary` |
+| Redemption | `POST /pawn-contracts/{contract_id}/redeem` |
+
+**Important:** `POST /pawn-contracts` remains in the API but deliberately returns an error explaining that contract creation without assets is no longer supported. Use `/pawn-contracts/with-assets` or `/pawn-contracts/with-customer-and-assets` instead.
+
+The OpenAPI specification lists methods implemented by the application. The public demo's reverse-proxy policy may further restrict which HTTP methods can actually be called.
+
+## Project Structure
+
 ```text
-app/
-├── api/
-│   └── routers/
-│       ├── customers.py
-│       ├── health.py
-│       ├── pawn_assets.py
-│       ├── pawn_contracts.py
-│       └── payments.py
-├── core/
-│   └── config.py
-├── db/
-│   ├── base.py
-│   └── session.py
-├── models/
-│   ├── customer.py
-│   ├── pawn_asset.py
-│   ├── pawn_contract.py
-│   └── payment.py
-├── repositories/
-│   ├── customer_repository.py
-│   ├── pawn_asset_repository.py
-│   ├── pawn_contract_repository.py
-│   └── payment_repository.py
-├── schemas/
-│   ├── customer.py
-│   ├── pawn_asset.py
-│   ├── pawn_contract.py
-│   └── payment.py
-└── services/
-    ├── customer_service.py
-    ├── pawn_asset_service.py
-    ├── pawn_contract_service.py
-    └── payment_service.py
+.
+├── alembic/
+│   ├── versions/             # Database migration revisions
+│   └── env.py
+├── app/
+│   ├── api/
+│   │   └── routers/          # FastAPI route handlers
+│   ├── core/                 # Application configuration
+│   ├── db/                   # Database engine and session setup
+│   ├── models/               # SQLAlchemy models
+│   ├── repositories/         # Database query and persistence layer
+│   ├── schemas/              # Pydantic request/response schemas
+│   ├── services/             # Business logic and workflows
+│   └── main.py               # FastAPI application entry point
+├── scripts/                  # Project utility scripts
+├── tests/                    # Automated tests
+├── .env.example              # Example local environment configuration
+├── Dockerfile
+├── docker-compose.yml
+├── docker-compose.prod.yml
+├── alembic.ini
+├── requirements.txt
+└── README.md
 ```
-# Business Rules
-Several values and state transitions are controlled by the backend rather than by API clients.
-Due date
-due_date = start_date + 1 calendar month
-Clients cannot provide their own due_date when creating a contract.
-Contract code
-Contract codes are generated server-side after the contract receives its database ID.
-TL-{YYYYMMDD}-{contract_id}
-Overdue handling
-A contract becomes overdue when its due date is earlier than the current date. A contract due today is not yet overdue.
-Liquidation
-An overdue contract cannot be liquidated immediately. The service enforces a 3-day grace period before liquidation is allowed.
-Principal payments
-Principal payments reduce outstanding principal. A payment greater than the remaining principal is rejected.
-Redemption
-Redemption is an explicit workflow. If outstanding principal remains, the redemption amount must match the outstanding amount.
-Renewal
-Renewal creates a new contract, links it to the previous contract, carries forward outstanding principal, optionally adds additional principal, and copies the pawned assets.
-# API Endpoints
-Health
-GET  /health
-GET  /health/db
-Customers
-POST /customers
-GET  /customers
-GET  /customers/{customer_id}
-Pawn Contracts
-POST  /pawn-contracts
-POST  /pawn-contracts/with-assets
-GET   /pawn-contracts/{contract_id}
-PATCH /pawn-contracts/{contract_id}
 
-POST  /pawn-contracts/refresh-overdue
-POST  /pawn-contracts/{contract_id}/liquidate
-POST  /pawn-contracts/{contract_id}/renew
-POST  /pawn-contracts/{contract_id}/redeem
-Pawn Assets
-POST /pawn-assets
-GET  /pawn-assets/{asset_id}
-GET  /pawn-contracts/{contract_id}/assets
-Payments
-POST /payments
-GET  /payments/{payment_id}
-GET  /pawn-contracts/{contract_id}/payments
-GET  /pawn-contracts/{contract_id}/payment-summary
-# Testing
-The project has automated tests covering API behavior and domain rules, including:
-- customer validation
-- duplicate active license plates
-- contract creation and server-controlled fields
-- overdue and liquidation rules
-- lifecycle transition restrictions
-- principal and interest payments
-- outstanding-principal calculations
-- redemption
-- renewal
-Run the suite:
+## Run Locally
+
+### Prerequisites
+
+Install the following tools before starting:
+
+- Python 3.12
+- PostgreSQL, or Docker with Docker Compose
+- Git
+
+### 1. Clone the repository
+
 ```bash
-pytest -q
-```
-Current verified result:
-85 passed
-# Tech Stack
-Area	Technology
-API	Python 3.12, FastAPI, Pydantic
-Database	PostgreSQL 16
-ORM	SQLAlchemy
-Migrations	Alembic
-Testing	pytest
-Containers	Docker, Docker Compose
-Reverse proxy	Nginx
-HTTPS / DNS proxy	Cloudflare
-Hosting	Vultr VPS
-
-
-# Local Development
-1. Clone the repository
-```bash
-git clone git@github.com:MakyJame/pawnshop-management-backend.git
+git clone https://github.com/MakyJame/pawnshop-management-backend.git
 cd pawnshop-management-backend
 ```
-2. Create a virtual environment
+
+### 2. Create and activate a virtual environment
+
 ```bash
-python3 -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
+```
+
+### 3. Install dependencies
+
+```bash
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
-3. Configure environment variables
-Create .env from the included example:
+
+### 4. Configure environment variables
+
 ```bash
 cp .env.example .env
 ```
-Update the values for your local PostgreSQL environment. Do not commit real secrets.
-4. Start PostgreSQL
+
+Edit `.env` and set the database connection values for your local environment. Do not commit `.env` or place production credentials in this file in a public repository. The exact variable names and defaults are defined by `.env.example` and the application configuration.
+
+### 5. Start PostgreSQL
+
+You can use a local PostgreSQL instance or the repository's Compose configuration. To start the Compose services:
+
 ```bash
-docker compose up -d db
+docker compose up -d --build
 ```
-5. Run migrations
+
+Check service status and logs:
+
+```bash
+docker compose ps
+docker compose logs --tail=100
+```
+
+If you use a separately installed PostgreSQL instance, make sure the database and role configured in `.env` already exist and are reachable.
+
+### 6. Apply database migrations
+
+With the virtual environment active and `.env` pointing to the intended local database:
+
 ```bash
 alembic upgrade head
 ```
-6. Start the API
+
+### 7. Start the API
+
 ```bash
 uvicorn app.main:app --reload
 ```
-Open:
-http://127.0.0.1:8000/docs
-7. Run tests
-Configure TEST_DATABASE_URL for a dedicated test database, then run:
+
+Open the local API documentation:
+
+- Swagger UI: http://127.0.0.1:8000/docs
+- OpenAPI JSON: http://127.0.0.1:8000/openapi.json
+- Health check: http://127.0.0.1:8000/health
+- Database health check: http://127.0.0.1:8000/health/db
+
+If the Compose setup already starts the API container, use the mapped address and port from `docker compose ps` instead of starting a second local Uvicorn process.
+
+## Database Migrations
+
+Alembic manages schema changes. After changing SQLAlchemy models, create a migration revision, review the generated migration, and apply it to the intended database.
+
+```bash
+alembic revision --autogenerate -m "describe_schema_change"
+alembic upgrade head
+```
+
+To inspect the current migration revision:
+
+```bash
+alembic current
+alembic history
+```
+
+Always verify the database URL before running migration commands. Do not run development migrations against production unintentionally.
+
+## Run Tests
+
+Activate the virtual environment and install the project dependencies first. Then run:
+
 ```bash
 pytest -q
 ```
-The test setup recreates database tables. Use a dedicated test database, not a production database.
 
-# Production Deployment
-The application is deployed on a Vultr VPS using Docker Compose.
+To run the contract concurrency tests separately:
+
+```bash
+pytest -q tests/test_contract_concurrency.py
+```
+
+The test suite uses database fixtures. Verify the test database configuration before running tests, because test setup may create, clear, or recreate database tables. Never point test configuration at production or the public demo database.
+
+**Latest recorded test run during README preparation:** 120 tests passed; the contract concurrency test file reported 3 tests passed. Test results describe that run and may change as the code changes.
+
+## Deployment
+
+The project has separate local, production, and public-demo environments. The production deployment uses Docker Compose on an Ubuntu VPS, with Nginx acting as the reverse proxy and Cloudflare in front of the origin.
+
+High-level production request flow:
+
 ```text
-Internet
-   │
-   ▼
+Internet client
+      |
+      v
 Cloudflare
-   │ HTTPS
-   ▼
-Nginx :443
-   │
-   ▼
+      |
+      | HTTPS
+      v
+Nginx reverse proxy (443)
+      |
+      v
 FastAPI container
-127.0.0.1:8000
-   │
-   ▼
+      |
+      v
 Docker network
-   │
-   ▼
+      |
+      v
 PostgreSQL container
 ```
-Production design:
-- Nginx is the public reverse proxy
-- FastAPI is published only on 127.0.0.1:8000 on the VPS
-- PostgreSQL has no public host port
-- UFW allows only the required public services
-- HTTPS is enabled from clients to Cloudflare and from Cloudflare to the origin
-- production secrets are kept outside Git
-Production API:
-https://api.camdotuanly.site
-FastAPI documentation:
-https://api.camdotuanly.site/docs
-# Current Scope
-The current backend MVP focuses on the core pawnshop domain and production deployment.
-Authentication and authorization are not implemented yet and are intentionally not presented as completed features.
-Potential next improvements:
-- authentication and role-based authorization
-- CI/CD automation
-- concurrency protection for financial operations
-- monitoring and alerting
-- automated database backups
-# License
-MIT
+
+Deployment design goals:
+
+- Expose the web application through the reverse proxy rather than exposing PostgreSQL publicly.
+- Bind the application service to the host loopback interface where configured, and let Nginx proxy requests to it.
+- Keep database credentials and production environment variables outside Git.
+- Use HTTPS for public access and restrict inbound server ports with the host firewall.
+- Keep the public demo separate from the production application and database.
+
+Production API hostname: `https://api.camdotuanly.site` (may require the configured access policy).
+
+Public demo: `https://demo.camdotuanly.site/docs`.
+
+This README intentionally does not publish server IP addresses, credentials, private configuration, or operational access details.
+
+## Security Notes
+
+- Never commit `.env`, `.env.production`, database dumps, private keys, or credentials.
+- Use `.env.example` only for non-secret variable names and safe placeholders.
+- Do not use real customer personal information in screenshots, examples, issue reports, or the public demo.
+- Keep PostgreSQL inaccessible from the public internet.
+- Restrict access to production endpoints through the reverse proxy and firewall.
+- Confirm that demo data is anonymized before making the demo publicly accessible. Do not assume that a separate demo database automatically contains synthetic data.
+- Review endpoint permissions and authentication before using this application with real business data.
+
+## Current Scope and Future Work
+
+The current project focuses on the core pawnshop domain, REST API design, persistence, business workflows, automated tests, and container-based deployment.
+
+Areas for further development include:
+
+- Authentication and role-based authorization for API users.
+- More comprehensive authorization tests and endpoint access policies.
+- CI/CD automation.
+- Centralized logging, monitoring, and alerting.
+- Documented and tested automated database backup and restore procedures.
+- Additional concurrency and transaction tests for financial workflows.
+- Improved operational documentation and deployment automation.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
